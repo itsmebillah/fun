@@ -677,15 +677,15 @@
                     <div class="glass rounded-3xl p-6">
                         <h4 class="font-bold mb-4">Connect With Me</h4>
                         <div class="flex justify-center space-x-6">
-                            <a href="https://linkedin.com/in/itsmebillah" target="_blank" 
+                            <a href="https://linkedin.com/in/itsmebillah" target="_blank" rel="noopener noreferrer" 
                                class="w-12 h-12 rounded-full glass flex items-center justify-center hover:bg-white/10 transition-colors">
                                 <i class="fab fa-linkedin-in text-xl text-primary"></i>
                             </a>
-                            <a href="https://github.com/itsmbillah" target="_blank"
+                            <a href="https://github.com/itsmebillah" target="_blank" rel="noopener noreferrer"
                                class="w-12 h-12 rounded-full glass flex items-center justify-center hover:bg-white/10 transition-colors">
                                 <i class="fab fa-github text-xl text-primary"></i>
                             </a>
-                            <a href="https://www.facebook.com/itsmebillah" target="_blank"
+                            <a href="https://www.facebook.com/itsmebillah" target="_blank" rel="noopener noreferrer"
                                class="w-12 h-12 rounded-full glass flex items-center justify-center hover:bg-white/10 transition-colors">
                                 <i class="fab fa-facebook-f text-xl text-primary"></i>
                             </a>
@@ -899,15 +899,15 @@
                 </div>
                 
                 <div class="flex space-x-6">
-                    <a href="https://linkedin.com/in/itsmebillah" target="_blank" 
+                    <a href="https://linkedin.com/in/itsmebillah" target="_blank" rel="noopener noreferrer" 
                        class="text-gray-400 hover:text-primary transition-colors">
                         <i class="fab fa-linkedin-in text-xl"></i>
                     </a>
-                    <a href="https://github.com/itsmbillah" target="_blank"
+                    <a href="https://github.com/itsmebillah" target="_blank" rel="noopener noreferrer"
                        class="text-gray-400 hover:text-primary transition-colors">
                         <i class="fab fa-github text-xl"></i>
                     </a>
-                    <a href="https://www.facebook.com/itsmebillah" target="_blank"
+                    <a href="https://www.facebook.com/itsmebillah" target="_blank" rel="noopener noreferrer"
                        class="text-gray-400 hover:text-primary transition-colors">
                         <i class="fab fa-facebook-f text-xl"></i>
                     </a>
@@ -1007,6 +1007,57 @@
         };
         
         // ============================
+        // PURE HELPERS (unit-tested in tests/page-hardening.test.mjs)
+        // ============================
+        // --- pure helpers start ---
+        function escapeHtml(value) {
+            return String(value == null ? '' : value).replace(/[&<>"']/g, char => ({
+                '&': '&amp;',
+                '<': '&lt;',
+                '>': '&gt;',
+                '"': '&quot;',
+                "'": '&#39;'
+            })[char]);
+        }
+
+        function clamp01(value) {
+            const number = Number(value);
+            if (!Number.isFinite(number)) return 0;
+            return Math.max(0, Math.min(1, number));
+        }
+
+        function formatPlaybackTime(seconds) {
+            const number = Number(seconds);
+            if (!Number.isFinite(number) || number < 0) return '0:00';
+            const mins = Math.floor(number / 60);
+            const secs = Math.floor(number % 60);
+            return `${mins}:${secs.toString().padStart(2, '0')}`;
+        }
+        function isValidEmail(value) {
+            return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(value || '').trim());
+        }
+
+        // Build a mailto: URL for the contact form. This page has no
+        // backend, so the form must hand the message to the visitor's
+        // own email app instead of pretending it was sent. CR/LF are
+        // stripped from single-line fields so a crafted name/subject
+        // cannot inject extra mail headers, and every part is encoded.
+        function buildContactMailto(fields) {
+            const singleLine = value => String(value == null ? '' : value)
+                .replace(/[\r\n]+/g, ' ').trim();
+            const name = singleLine(fields && fields.name);
+            const email = singleLine(fields && fields.email);
+            const subject = singleLine(fields && fields.subject) || 'Portfolio contact';
+            const message = String((fields && fields.message) || '').trim();
+            if (!name || !isValidEmail(email) || !message) return '';
+            const body = `Name: ${name}\nEmail: ${email}\n\n${message}`;
+            return 'mailto:itsmbillah@gmail.com'
+                + `?subject=${encodeURIComponent(subject)}`
+                + `&body=${encodeURIComponent(body)}`;
+        }
+        // --- pure helpers end ---
+
+        // ============================
         // 3D SCENE INITIALIZATION
         // ============================
         
@@ -1019,6 +1070,8 @@
                 
                 this.particles = null;
                 this.clock = new THREE.Clock();
+                this.reducedMotion = typeof window.matchMedia === 'function'
+                    && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
                 
                 this.init();
                 this.animate();
@@ -1075,6 +1128,12 @@
             }
             
             animate() {
+                if (this.reducedMotion) {
+                    // Honour prefers-reduced-motion: draw a single static
+                    // frame instead of animating forever.
+                    this.renderer.render(this.scene, this.camera);
+                    return;
+                }
                 requestAnimationFrame(() => this.animate());
                 
                 const elapsedTime = this.clock.getElapsedTime();
@@ -1171,7 +1230,11 @@
                 document.querySelectorAll('.song-item').forEach((item, i) => {
                     item.classList.toggle('bg-primary/10', i === index);
                     const icon = item.querySelector('i');
-                    icon.className = i === index ? 'fas fa-pause text-primary' : 'fas fa-play text-primary';
+                    // Pause icon only while this song is actually playing;
+                    // loading a song while paused used to show it anyway.
+                    if (icon) icon.className = (i === index && this.isPlaying)
+                        ? 'fas fa-pause text-primary'
+                        : 'fas fa-play text-primary';
                 });
             }
             
@@ -1189,20 +1252,28 @@
             }
             
             play() {
-                this.audio.play()
+                const playPromise = this.audio.play();
+                if (!playPromise || typeof playPromise.then !== 'function') return;
+                playPromise
                     .then(() => {
                         this.isPlaying = true;
                         document.getElementById('playPauseBtn').innerHTML = '<i class="fas fa-pause"></i>';
                         // Update current song icon
                         const currentSongItem = document.querySelectorAll('.song-item')[this.currentSongIndex];
-                        const icon = currentSongItem.querySelector('i');
-                        icon.className = 'fas fa-pause text-primary';
+                        const icon = currentSongItem ? currentSongItem.querySelector('i') : null;
+                        if (icon) icon.className = 'fas fa-pause text-primary';
                     })
                     .catch(error => {
+                        // The old fallback silently swapped in a different
+                        // song, left isPlaying/icons wrong, and its own
+                        // play() rejection was unhandled. Report the failure
+                        // and put the controls back in the paused state.
                         console.error('Play failed:', error);
-                        // Fallback to a different source
-                        this.audio.src = 'https://assets.mixkit.co/music/preview/mixkit-driving-ambition-32.mp3';
-                        this.audio.play();
+                        this.isPlaying = false;
+                        document.getElementById('playPauseBtn').innerHTML = '<i class="fas fa-play"></i>';
+                        const currentSongItem = document.querySelectorAll('.song-item')[this.currentSongIndex];
+                        const icon = currentSongItem ? currentSongItem.querySelector('i') : null;
+                        if (icon) icon.className = 'fas fa-play text-primary';
                     });
             }
             
@@ -1212,8 +1283,8 @@
                 document.getElementById('playPauseBtn').innerHTML = '<i class="fas fa-play"></i>';
                 // Update current song icon
                 const currentSongItem = document.querySelectorAll('.song-item')[this.currentSongIndex];
-                const icon = currentSongItem.querySelector('i');
-                icon.className = 'fas fa-play text-primary';
+                const icon = currentSongItem ? currentSongItem.querySelector('i') : null;
+                if (icon) icon.className = 'fas fa-play text-primary';
             }
             
             prevSong() {
@@ -1231,35 +1302,42 @@
             }
             
             setVolume(value) {
-                this.volume = value;
-                this.audio.volume = value;
+                this.volume = clamp01(value);
+                this.audio.volume = this.volume;
             }
             
             seek(e) {
+                // Before metadata loads duration is NaN, and assigning
+                // NaN to currentTime throws; clicks outside the bar also
+                // produced percents below 0 or above 1.
+                if (!Number.isFinite(this.audio.duration) || this.audio.duration <= 0) return;
                 const progressBar = document.getElementById('progressBar');
                 const rect = progressBar.getBoundingClientRect();
-                const percent = (e.clientX - rect.left) / rect.width;
+                if (!rect.width) return;
+                const percent = clamp01((e.clientX - rect.left) / rect.width);
                 this.audio.currentTime = percent * this.audio.duration;
             }
             
             updateProgress() {
-                const progress = (this.audio.currentTime / this.audio.duration) * 100 || 0;
-                document.querySelector('.progress-fill').style.width = `${progress}%`;
-                
+                const hasDuration = Number.isFinite(this.audio.duration) && this.audio.duration > 0;
+                const progress = hasDuration
+                    ? clamp01(this.audio.currentTime / this.audio.duration) * 100
+                    : 0;
+                const fill = document.querySelector('.progress-fill');
+                if (fill) fill.style.width = `${progress}%`;
+
                 // Update time display
                 const currentTime = document.getElementById('currentTime');
                 const duration = document.getElementById('duration');
-                
-                if (this.audio.duration) {
+
+                if (hasDuration && currentTime && duration) {
                     currentTime.textContent = this.formatTime(this.audio.currentTime);
                     duration.textContent = this.formatTime(this.audio.duration);
                 }
             }
-            
+
             formatTime(seconds) {
-                const mins = Math.floor(seconds / 60);
-                const secs = Math.floor(seconds % 60);
-                return `${mins}:${secs.toString().padStart(2, '0')}`;
+                return formatPlaybackTime(seconds);
             }
         }
         
@@ -1344,17 +1422,19 @@
                     const messageDiv = document.createElement('div');
                     messageDiv.className = `message ${msg.type} mb-4`;
                     
+                    // Message text is escaped: a visitor typing markup
+                    // (e.g. an <img onerror>) must see it as text, not run it.
                     if (msg.type === 'bot') {
                         messageDiv.innerHTML = `
                             <div class="inline-block max-w-xs bg-white/10 rounded-2xl rounded-bl-none px-4 py-2">
                                 <div class="font-bold text-primary text-sm mb-1">DataBot:</div>
-                                ${msg.text}
+                                ${escapeHtml(msg.text)}
                             </div>
                         `;
                     } else {
                         messageDiv.innerHTML = `
                             <div class="inline-block max-w-xs bg-primary/20 rounded-2xl rounded-br-none px-4 py-2 ml-auto">
-                                ${msg.text}
+                                ${escapeHtml(msg.text)}
                             </div>
                         `;
                     }
@@ -1375,49 +1455,67 @@
             const container = document.getElementById('skillsList');
             if (!container) return;
             
-            container.innerHTML = portfolioData.skills.map(skill => `
+            container.innerHTML = portfolioData.skills.map(skill => {
+                const level = Math.round(clamp01(Number(skill.level) / 100) * 100);
+                return `
                 <div class="skill-item">
                     <div class="flex justify-between mb-2">
-                        <span class="font-medium">${skill.name}</span>
-                        <span class="text-primary font-bold">${skill.level}%</span>
+                        <span class="font-medium">${escapeHtml(skill.name)}</span>
+                        <span class="text-primary font-bold">${level}%</span>
                     </div>
                     <div class="skill-progress">
-                        <div class="skill-fill" data-width="${skill.level}"></div>
+                        <div class="skill-fill" data-width="${level}"></div>
                     </div>
                 </div>
-            `).join('');
+            `;
+            }).join('');
         }
         
         function renderProjects() {
             const container = document.getElementById('projectsGrid');
             if (!container) return;
             
-            container.innerHTML = portfolioData.projects.map(project => `
+            container.innerHTML = portfolioData.projects.map(project => {
+                // Only http(s) links/images are rendered; anything else in
+                // the data (javascript:, data:text/html, ...) is dropped.
+                const safeHttpUrl = value => {
+                    try {
+                        const parsed = new URL(String(value || ''), window.location.href);
+                        return (parsed.protocol === 'http:' || parsed.protocol === 'https:')
+                            ? parsed.href : '';
+                    } catch (error) {
+                        return '';
+                    }
+                };
+                const image = safeHttpUrl(project.image);
+                const liveUrl = safeHttpUrl(project.liveUrl);
+                return `
                 <div class="glass rounded-3xl overflow-hidden card-3d hover-glow">
-                    <img src="${project.image}" 
-                         alt="${project.name}"
-                         class="w-full h-48 object-cover">
-                    
+                    ${image ? `<img src="${escapeHtml(image)}"
+                         alt="${escapeHtml(project.name)}"
+                         class="w-full h-48 object-cover">` : ''}
+
                     <div class="p-6">
-                        <h3 class="text-xl font-bold mb-3">${project.name}</h3>
-                        <p class="text-gray-300 text-sm mb-4">${project.description}</p>
-                        
+                        <h3 class="text-xl font-bold mb-3">${escapeHtml(project.name)}</h3>
+                        <p class="text-gray-300 text-sm mb-4">${escapeHtml(project.description)}</p>
+
                         <div class="flex flex-wrap gap-2 mb-4">
-                            ${project.tags.map(tag => `
-                                <span class="px-3 py-1 bg-primary/10 text-primary rounded-full text-xs">${tag}</span>
+                            ${(project.tags || []).map(tag => `
+                                <span class="px-3 py-1 bg-primary/10 text-primary rounded-full text-xs">${escapeHtml(tag)}</span>
                             `).join('')}
                         </div>
-                        
-                        ${project.liveUrl ? `
-                            <a href="${project.liveUrl}" 
-                               target="_blank"
+
+                        ${liveUrl ? `
+                            <a href="${escapeHtml(liveUrl)}"
+                               target="_blank" rel="noopener noreferrer"
                                class="text-primary hover:text-accent font-semibold text-sm inline-flex items-center">
                                 View Live Demo <i class="fas fa-arrow-right ml-2"></i>
                             </a>
                         ` : ''}
                     </div>
                 </div>
-            `).join('');
+            `;
+            }).join('');
         }
         
         function renderTimeline() {
@@ -1429,10 +1527,10 @@
             container.innerHTML = items.map((item, index) => `
                 <div class="timeline-item ${index % 2 === 0 ? 'left' : 'right'}">
                     <div class="content glass rounded-3xl p-6">
-                        <span class="text-primary font-bold text-sm mb-2 block">${item.period}</span>
-                        <h3 class="text-xl font-bold mb-2">${item.title}</h3>
-                        <div class="text-accent font-medium mb-3">${item.company}</div>
-                        <p class="text-gray-300">${item.description}</p>
+                        <span class="text-primary font-bold text-sm mb-2 block">${escapeHtml(item.period)}</span>
+                        <h3 class="text-xl font-bold mb-2">${escapeHtml(item.title)}</h3>
+                        <div class="text-accent font-medium mb-3">${escapeHtml(item.company)}</div>
+                        <p class="text-gray-300">${escapeHtml(item.description)}</p>
                     </div>
                 </div>
             `).join('');
@@ -1445,8 +1543,15 @@
         function animateCounters() {
             const counters = document.querySelectorAll('.counter');
             
+            const reducedMotion = typeof window.matchMedia === 'function'
+                && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
             counters.forEach(counter => {
-                const target = parseInt(counter.getAttribute('data-target'));
+                const target = parseInt(counter.getAttribute('data-target'), 10);
+                if (!Number.isFinite(target)) return;
+                if (reducedMotion) {
+                    counter.textContent = target;
+                    return;
+                }
                 const increment = target / 100;
                 let current = 0;
                 
@@ -1542,6 +1647,9 @@
                     existingMenu.remove();
                 } else {
                     menu.classList.add('mobile-menu');
+                    menu.querySelectorAll('a').forEach(link => {
+                        link.addEventListener('click', () => menu.remove());
+                    });
                     nav.appendChild(menu);
                 }
             });
@@ -1586,18 +1694,18 @@
                         message: document.getElementById('message').value
                     };
                     
-                    // Simple validation
-                    if (!formData.name || !formData.email || !formData.message) {
-                        alert('Please fill in all required fields');
+                    const mailto = buildContactMailto(formData);
+                    if (!mailto) {
+                        alert('Please add your name, a valid email address, and a message.');
                         return;
                     }
-                    
-                    // Show success message
-                    alert('Thank you for your message! I will contact you soon.');
-                    this.reset();
-                    
-                    // You can add AJAX submission here
-                    // Example: sendToGoogleSheets(formData);
+
+                    // No backend receives this form: open the visitor's
+                    // email app with the message pre-filled, and keep
+                    // the typed text in place in case no mail app opens.
+                    // The old handler showed a success alert and threw
+                    // the message away.
+                    window.location.href = mailto;
                 });
             }
         }
@@ -1607,40 +1715,74 @@
         // ============================
         
         document.addEventListener('DOMContentLoaded', function() {
+            // Every third-party enhancement is optional: if a CDN script
+            // fails to load, the rest of the page (music, chatbot, content,
+            // loader) must still initialize instead of dying on the first
+            // missing global.
+            const initOptional = (name, fn) => {
+                try {
+                    fn();
+                } catch (error) {
+                    console.error(`${name} initialization failed:`, error);
+                }
+            };
+
             // Initialize AOS
-            AOS.init({
-                duration: 1000,
-                once: true,
-                offset: 100
+            initOptional('AOS', () => {
+                if (typeof AOS === 'undefined') return;
+                AOS.init({
+                    duration: 1000,
+                    once: true,
+                    offset: 100
+                });
+            });
+
+            // Initialize 3D scene (also covers WebGL being unavailable)
+            initOptional('3D scene', () => {
+                if (typeof THREE === 'undefined') return;
+                new ThreeDScene();
             });
             
-            // Initialize 3D scene
-            const scene = new ThreeDScene();
-            
+            // Hide the loader no matter what else fails below: it covers
+            // the whole page, so one thrown error used to leave visitors
+            // staring at a spinner over a page that had actually loaded.
+            const hideLoader = () => {
+                const loader = document.getElementById('loader');
+                if (!loader) return;
+                loader.style.opacity = '0';
+                setTimeout(() => { loader.style.display = 'none'; }, 500);
+            };
+            setTimeout(hideLoader, 2500);
+
             // Initialize music player
-            const musicPlayer = new MusicPlayer();
-            
+            initOptional('Music player', () => { new MusicPlayer(); });
+
             // Initialize chatbot
-            const chatbot = new Chatbot();
+            initOptional('Chatbot', () => { new Chatbot(); });
             
             // Initialize Typed.js
-            new Typed('#typed-text', {
-                strings: [
-                    'Data Analyst',
-                    'Automation Developer',
-                    'Business Intelligence Specialist',
-                    'Google Apps Script Expert',
-                    'Power BI Developer'
-                ],
-                typeSpeed: 50,
-                backSpeed: 30,
-                backDelay: 2000,
-                loop: true,
-                cursorChar: ''
+            initOptional('Typed.js', () => {
+                if (typeof Typed === 'undefined') return;
+                new Typed('#typed-text', {
+                    strings: [
+                        'Data Analyst',
+                        'Automation Developer',
+                        'Business Intelligence Specialist',
+                        'Google Apps Script Expert',
+                        'Power BI Developer'
+                    ],
+                    typeSpeed: 50,
+                    backSpeed: 30,
+                    backDelay: 2000,
+                    loop: true,
+                    cursorChar: ''
+                });
             });
-            
+
             // Initialize Particles.js
-            particlesJS('particles-js', {
+            initOptional('Particles.js', () => {
+                if (typeof particlesJS === 'undefined') return;
+                particlesJS('particles-js', {
                 particles: {
                     number: { value: 80, density: { enable: true, value_area: 800 } },
                     color: { value: "#FF6B35" },
@@ -1664,31 +1806,28 @@
                         bounce: false
                     }
                 }
+                });
             });
-            
-            // Render portfolio data
-            renderSkills();
-            renderProjects();
-            renderTimeline();
-            
+
+            // Render portfolio data (each section independent)
+            initOptional('Skills', renderSkills);
+            initOptional('Projects', renderProjects);
+            initOptional('Timeline', renderTimeline);
+
             // Setup UI interactions
-            setupUIInteractions();
-            
+            initOptional('UI interactions', setupUIInteractions);
+
             // Animate elements
             setTimeout(() => {
-                animateCounters();
-                animateSkillBars();
-                
-                // Hide loader
-                document.getElementById('loader').style.opacity = '0';
-                setTimeout(() => {
-                    document.getElementById('loader').style.display = 'none';
-                }, 500);
+                initOptional('Counters', animateCounters);
+                initOptional('Skill bars', animateSkillBars);
+                hideLoader();
             }, 1500);
             
             // Custom cursor
             const cursorDot = document.querySelector('.cursor-dot');
             const cursorRing = document.querySelector('.cursor-ring');
+            if (!cursorDot || !cursorRing) return;
             
             document.addEventListener('mousemove', (e) => {
                 cursorDot.style.left = `${e.clientX}px`;
